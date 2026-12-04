@@ -780,6 +780,24 @@
   </div>
 </div>
 
+<!-- BILL / RECEIPT VIEWER MODAL -->
+<div class="modal-backdrop hidden" id="billViewerModal">
+  <div class="modal-box" style="max-width: 640px;">
+    <div class="modal-header">
+      <h3 id="billViewerTitle">🧾 Expense Bill Receipt</h3>
+      <button type="button" class="close-modal" onclick="closeModal('billViewerModal')">×</button>
+    </div>
+    <div style="width:100%; height:400px; border:1px solid #e2e8f0; border-radius:12px; overflow:auto; background:#f8fafc; display:flex; align-items:center; justify-content:center;">
+      <img id="billPreviewImg" class="hidden" style="max-width:100%; max-height:100%; object-fit:contain;" alt="Bill Receipt">
+      <iframe id="billPreviewFrame" class="hidden" style="width:100%; height:100%; border:none;"></iframe>
+    </div>
+    <div style="display:flex; gap:8px; margin-top:12px;">
+      <button type="button" class="add-row-btn" style="flex:1;" onclick="closeModal('billViewerModal')">✖️ Close</button>
+      <a id="billDirectPrintLink" href="#" download="receipt" target="_blank" class="submit-btn" style="flex:1; text-align:center; text-decoration:none; display:inline-block;">📥 Download / Open Bill</a>
+    </div>
+  </div>
+</div>
+
 <!-- CENTERED CUSTOM CONFIRMATION / INPUT MODAL -->
 <div class="modal-backdrop hidden" id="customDialogModal">
   <div class="modal-box" style="max-width:390px; text-align:center;">
@@ -2429,7 +2447,7 @@
           <input type="date" class="f-due-date" value="">
         </div>
       ` : ""}
-      ${isExp ? `<div style="margin-top:8px;"><label>📷 Attach / Capture Bill (Optional)</label><input type="file" accept="image/*,application/pdf" capture="environment"></div>` : ""}
+      ${isExp ? `<div style="margin-top:8px;"><label>📷 Attach / Capture Bill (Optional)</label><input type="file" class="f-bill" accept="image/*,application/pdf" capture="environment"></div>` : ""}
     `;
     const modeSelEl = div.querySelector(".f-mode");
     const srcInpEl = div.querySelector(".f-source");
@@ -2563,8 +2581,67 @@
     }) || null;
   }
 
-  function commitTransactionRows(rows, prof) {
-    rows.forEach(row => {
+    function processBillFile(file) {
+    return new Promise((resolve) => {
+      if (!file) return resolve("");
+      if (file.type === "application/pdf") {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result || "");
+        reader.onerror = () => resolve("");
+        reader.readAsDataURL(file);
+        return;
+      }
+      if (file.type.startsWith("image/")) {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            const MAX_DIM = 800;
+            let w = img.width, h = img.height;
+            if (w > MAX_DIM || h > MAX_DIM) {
+              if (w > h) { h = Math.round((h * MAX_DIM) / w); w = MAX_DIM; }
+              else { w = Math.round((w * MAX_DIM) / h); h = MAX_DIM; }
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL("image/jpeg", 0.55));
+          };
+          img.onerror = () => resolve("");
+          img.src = ev.target.result;
+        };
+        reader.onerror = () => resolve("");
+        reader.readAsDataURL(file);
+        return;
+      }
+      resolve("");
+    });
+  }
+
+  function openBillViewer(txId) {
+    const tx = appState.transactions.find(t => t.id === txId);
+    if (!tx || !tx.billData) return;
+    document.getElementById("billViewerTitle").innerText = "🧾 Bill Receipt: " + (tx.source || "Expense");
+    const linkEl = document.getElementById("billDirectPrintLink");
+    linkEl.href = tx.billData;
+    const imgEl = document.getElementById("billPreviewImg");
+    const frameEl = document.getElementById("billPreviewFrame");
+    imgEl.classList.add("hidden");
+    frameEl.classList.add("hidden");
+
+    if (tx.billData.startsWith("data:application/pdf")) {
+      frameEl.src = tx.billData;
+      frameEl.classList.remove("hidden");
+    } else {
+      imgEl.src = tx.billData;
+      imgEl.classList.remove("hidden");
+    }
+    openModal("billViewerModal");
+  }
+
+  async function commitTransactionRows(rows, prof) {
+    for (const row of rows) {
       const date = row.querySelector(".f-date").value;
       const modeSelect = row.querySelector(".f-mode");
       const modeVal = modeSelect.value;
@@ -2575,8 +2652,11 @@
       const phoneEl = row.querySelector(".f-phone");
       const dueEl = row.querySelector(".f-due-date");
       const dueDate = dueEl ? dueEl.value : "";
+      const billInput = row.querySelector(".f-bill");
+      const billFile = (currentType === "Expense" && billInput && billInput.files[0]) ? billInput.files[0] : null;
+      const billData = billFile ? await processBillFile(billFile) : "";
 
-      if (!source || amount <= 0) return;
+      if (!source || amount <= 0) continue;
 
       if (currentType === "Loan" && phoneEl && phoneEl.value) {
         appState.contacts[source.toLowerCase()] = phoneEl.value;
@@ -2619,8 +2699,6 @@
         const isLoanReturned = modeVal.startsWith("Loan Returned");
         const isRepaidLoan = modeVal.startsWith("Repaid Loan");
 
-        // Outflow from active account: Gave Loan or Repaid Loan
-        // Inflow into active account: Took Loan or Loan Returned
         const isOut = isGaveLoan || isRepaidLoan;
         const delta = isOut ? -amount : amount;
         const useBank = modeVal.includes("Bank") || (!modeVal.includes("Cash") && prof.hasBank);
@@ -2634,14 +2712,6 @@
         const counterpartAcc = explicitCounterpart || findMatchedAccountProfile(source, prof.id);
 
         if (counterpartAcc) {
-          // Suppose Primary gave 5000 to Secondary:
-          // Primary balance -= 5000; Secondary balance += 5000.
-          // Primary tx: Gave Loan (net +5000 -> Primary To Receive 5000).
-          // Secondary mirror tx: Took Loan (net -5000 -> Secondary To Pay 5000).
-          // When Secondary settles 5000 back to Primary (e.g. Repaid Loan from Secondary):
-          // Secondary balance -= 5000; Primary balance += 5000.
-          // Secondary tx: Repaid Loan (net +5000 on Secondary -> -5000 + 5000 = 0 tally!).
-          // Primary mirror tx: Loan Returned (net -5000 on Primary -> +5000 - 5000 = 0 tally!).
           if (isGaveLoan || isRepaidLoan) {
             applyBalanceDelta(prof, -amount, useBank);
             applyBalanceDelta(counterpartAcc, amount, true);
@@ -2677,11 +2747,11 @@
       appState.transactions.unshift({
         id: "tx_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
         profileId: recordedProfileId,
-        date, dueDate, type: currentType, mode: modeLabelText, source, amount, notes
+        date, dueDate, type: currentType, mode: modeLabelText, source, amount, notes, billData
       });
 
       recentTxCache.push({ profileId: recordedProfileId, date, amount, source, ts: Date.now() });
-    });
+    }
 
     triggerHaptic(20);
     saveState();
@@ -3088,7 +3158,7 @@
       return `
         <div class="tx-item">
           <div>
-            <strong>${t.source}</strong> <span class="badge">${t.mode}</span> ${isLoanBadge}
+            <strong>${t.source}</strong> <span class="badge">${t.mode}</span> ${isLoanBadge} ${t.billData ? `<button type="button" class="btn-small" style="background:#f0fdf4; color:#15803d; border-color:#bbf7d0; padding:2px 6px; font-size:10px;" onclick="openBillViewer('${t.id}')">📎 Bill</button>` : ""}
             <div style="font-size:11px; color:#64748b;">📅 ${niceDate}${t.notes ? ' • 📝 ' + t.notes : ''}</div>
           </div>
           <div style="display:flex; align-items:center; gap:6px;">
@@ -3212,29 +3282,103 @@
   function exportUniversalPDF() {
     if (!window.jspdf) { showCenterPopup("PDF library loading...", "warn"); return; }
     const prof = getActiveProfile();
+    if (!prof) return;
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF();
     const holderName = appState.customName || appState.googleName || "P tracker User";
     const holderEmail = appState.email || "-";
     const webUrl = OWNER_CONFIG.appUrl || window.location.href;
 
+    const fromDate = document.getElementById("filterFrom").value;
+    const toDate = document.getElementById("filterTo").value;
+    const fType = document.getElementById("filterType").value;
+    const q = document.getElementById("searchInput").value.trim().toLowerCase();
+
+    const dateRangeLabel = (fromDate && toDate)
+      ? `${fromDate} to ${toDate}`
+      : (fromDate ? `From ${fromDate}` : (toDate ? `Up to ${toDate}` : "All Dates"));
+
     doc.setFontSize(16);
-    doc.text(`${OWNER_CONFIG.appName} - Account Statement`, 14, 16);
-    doc.setFontSize(10);
-    doc.text(`Name: ${holderName} | Email: ${holderEmail}`, 14, 23);
-    doc.text(`Account: ${prof ? prof.label : '-'} | Generated: ${getTodayISO()}`, 14, 29);
-    doc.text(`Web URL: ${webUrl}`, 14, 35);
+    doc.text(`${OWNER_CONFIG.appName} - Account Statement`, 14, 15);
+    doc.setFontSize(9.5);
+    doc.text(`Holder: ${holderName} | Email: ${holderEmail}`, 14, 21);
+    doc.text(`Account: ${prof.label} | Period: ${dateRangeLabel} | Generated: ${getTodayISO()}`, 14, 27);
+    doc.text(`Web URL: ${webUrl}`, 14, 33);
 
-    const rows = appState.transactions
+    const allChrono = appState.transactions
       .filter(t => t.profileId === prof.id)
-      .map(t => [t.date, t.type, t.source, t.mode, `Rs. ${Number(t.amount).toFixed(2)}`, t.notes || "-"]);
+      .slice()
+      .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
 
-    doc.autoTable({
-      startY: 41,
-      head: [["Date", "Type", "Category / Person", "Mode", "Amount", "Notes"]],
-      body: rows
+    let runningBal = 0;
+    const dailyMap = {};
+
+    allChrono.forEach(t => {
+      const amt = Number(t.amount) || 0;
+      let inAmt = 0, outAmt = 0;
+      if (t.type === "Income") inAmt = amt;
+      else if (t.type === "Expense") outAmt = amt;
+      else if (t.type === "Loan") {
+        if (isLoanOutEntry(t)) outAmt = amt;
+        else inAmt = amt;
+      }
+
+      const d = t.date || "";
+      const inRange = (!fromDate || d >= fromDate) && (!toDate || d <= toDate);
+      if (!inRange) {
+        if (!fromDate || d < fromDate) runningBal += (inAmt - outAmt);
+      } else {
+        if (!dailyMap[d]) {
+          dailyMap[d] = { date: d, opening: runningBal, inList: [], outList: [], closing: runningBal };
+        }
+        if (inAmt > 0) { dailyMap[d].inList.push(inAmt); runningBal += inAmt; }
+        if (outAmt > 0) { dailyMap[d].outList.push(outAmt); runningBal -= outAmt; }
+        dailyMap[d].closing = runningBal;
+      }
     });
-    doc.save(`P_tracker_${(prof ? prof.label : 'Statement').replace(/\s+/g, '_')}_${getTodayISO()}.pdf`);
+
+    const sumArr = arr => arr.reduce((a, b) => a + b, 0);
+    const fmtBreak = arr => arr.length === 0 ? "Rs. 0" : (arr.length === 1 ? `Rs. ${arr[0]}` : `${arr.join(" + ")} = Rs. ${sumArr(arr)}`);
+
+    const dayRows = Object.values(dailyMap).sort((a, b) => a.date.localeCompare(b.date)).map(d => [
+      d.date,
+      `Rs. ${d.opening.toFixed(2)}`,
+      fmtBreak(d.inList),
+      fmtBreak(d.outList),
+      `Rs. ${d.closing.toFixed(2)}`
+    ]);
+
+    let nextY = 39;
+    if (dayRows.length > 0 && fType === "ALL" && !q) {
+      doc.setFontSize(11);
+      doc.text("Day-wise Balance Summary", 14, nextY);
+      doc.autoTable({
+        startY: nextY + 3,
+        head: [["Date", "Opening", "Total Inflow", "Total Outflow", "Closing"]],
+        body: dayRows,
+        styles: { fontSize: 8 }
+      });
+      nextY = doc.lastAutoTable.finalY + 8;
+    }
+
+    const filteredTxs = allChrono.filter(t => {
+      if (fromDate && t.date < fromDate) return false;
+      if (toDate && t.date > toDate) return false;
+      if (fType !== "ALL" && t.type !== fType) return false;
+      if (q && !(t.source.toLowerCase().includes(q) || (t.notes || "").toLowerCase().includes(q) || String(t.amount).includes(q))) return false;
+      return true;
+    });
+
+    doc.setFontSize(11);
+    doc.text(`Detailed Transactions (${filteredTxs.length})`, 14, nextY);
+    doc.autoTable({
+      startY: nextY + 3,
+      head: [["Date", "Type", "Category / Person", "Mode", "Amount", "Notes"]],
+      body: filteredTxs.map(t => [t.date, t.type, t.source, t.mode, `Rs. ${Number(t.amount).toFixed(2)}`, t.notes || "-"]),
+      styles: { fontSize: 8 }
+    });
+
+    doc.save(`P_tracker_${prof.label.replace(/\s+/g, '_')}_${getTodayISO()}.pdf`);
     showCenterPopup("PDF Downloaded!", "success");
   }
 
