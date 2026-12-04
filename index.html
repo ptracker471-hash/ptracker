@@ -2318,7 +2318,6 @@
         const opName = op.bankName || op.cashName || op.label;
         const opIcon = op.hasBank ? "🏦" : "💵";
         opts += `<option value="Gave Loan (AccToAcc:${op.id})">Gave Loan (${curLabel} ➔ ${opIcon} ${opName})</option>`;
-        opts += `<option value="Took Loan (AccToAcc:${op.id})">Took Loan (${opIcon} ${opName} ➔ ${curLabel})</option>`;
       });
       return {
         modeLabel: "🤝 LOAN ACTION",
