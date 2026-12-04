@@ -694,8 +694,10 @@
       <div class="section-title">
         <span>📜 Transaction History</span>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button type="button" class="btn-small" style="background:#0f172a; color:#fff;" onclick="exportUniversalPDF()">📄 Print PDF</button>
-          <button type="button" class="btn-small" onclick="resetFilter()">🔄 All</button>
+          <button type="button" class="btn-small" style="background:#0f172a; color:#fff;" onclick="exportUniversalPDF()">🖨️ Print / PDF</button>
+          <button type="button" class="btn-small" onclick="filterThisMonth()">📅 This Month</button>
+          <button type="button" class="btn-small" onclick="resetFilter()">🌐 All</button>
+          <button type="button" class="btn-small" onclick="refreshFromCloud()">⚡ Refresh</button>
         </div>
       </div>
 
@@ -2300,13 +2302,21 @@
 
     if (type === "Loan") {
       let opts = "";
+      const otherBanks = appState.profiles.filter(p => p.id !== prof.id && p.hasBank);
+      const otherCash = appState.profiles.filter(p => p.id !== prof.id && p.hasCash);
       if (prof.hasBank) {
-        opts += `<option value="Gave Loan (ActiveBank)">📤 കടം കൊടുത്തത് (Gave Loan - ${prof.bankName})</option>`;
-        opts += `<option value="Took Loan (ActiveBank)">📥 കടം വാങ്ങിയത് (Took Loan - ${prof.bankName})</option>`;
+        opts += `<option value="Gave Loan (ActiveBank)">Gave Loan (${prof.bankName} ➔ 👤)</option>`;
+        opts += `<option value="Took Loan (ActiveBank)">Took Loan (👤 ➔ ${prof.bankName})</option>`;
+        otherBanks.forEach(ob => {
+          opts += `<option value="Gave Loan (BankToBank:${ob.id})">Gave Loan (${prof.bankName} ➔ 🏦 ${ob.bankName || ob.label})</option>`;
+        });
       }
       if (prof.hasCash) {
-        opts += `<option value="Gave Loan (ActiveCash)">📤 കടം കൊടുത്തത് (Gave Loan - ${prof.cashName})</option>`;
-        opts += `<option value="Took Loan (ActiveCash)">📥 കടം വാങ്ങിയത് (Took Loan - ${prof.cashName})</option>`;
+        opts += `<option value="Gave Loan (ActiveCash)">Gave Loan (${prof.cashName} ➔ 👤)</option>`;
+        opts += `<option value="Took Loan (ActiveCash)">Took Loan (👤 ➔ ${prof.cashName})</option>`;
+        otherCash.forEach(oc => {
+          opts += `<option value="Gave Loan (CashToCash:${oc.id})">Gave Loan (${prof.cashName} ➔ 💵 ${oc.cashName || oc.label})</option>`;
+        });
       }
       return {
         modeLabel: "🤝 LOAN ACTION",
@@ -2380,6 +2390,25 @@
       ` : ""}
       ${isExp ? `<div style="margin-top:8px;"><label>📷 Attach / Capture Bill (Optional)</label><input type="file" accept="image/*,application/pdf" capture="environment"></div>` : ""}
     `;
+    const modeSelEl = div.querySelector(".f-mode");
+    const srcInpEl = div.querySelector(".f-source");
+    if (isLoan && modeSelEl && srcInpEl) {
+      modeSelEl.addEventListener("change", function() {
+        const mv = modeSelEl.value;
+        if (mv.includes("ToBank:") || mv.includes("ToCash:")) {
+          const tid = mv.split(":")[1].replace(")", "");
+          const tProf = appState.profiles.find(p => p.id === tid);
+          if (tProf) {
+            srcInpEl.value = tProf.bankName || tProf.cashName || tProf.label;
+          }
+        }
+      });
+      if (modeSelEl.value.includes("ToBank:") || modeSelEl.value.includes("ToCash:")) {
+        const tid = modeSelEl.value.split(":")[1].replace(")", "");
+        const tProf = appState.profiles.find(p => p.id === tid);
+        if (tProf) srcInpEl.value = tProf.bankName || tProf.cashName || tProf.label;
+      }
+    }
     container.appendChild(div);
     updateAddRowButtonText();
   }
@@ -2527,18 +2556,32 @@
         const isOut = isGave || isRepaid;
         const delta = isOut ? -amount : amount;
 
-        if (modeVal.includes("(ActiveBank)")) {
+        let explicitCounterpart = null;
+        if (modeVal.includes("(BankToBank:")) {
+          const tid = modeVal.split(":")[1].replace(")", "");
+          explicitCounterpart = appState.profiles.find(p => p.id === tid) || null;
+          if (prof.hasBank) prof.bankBal -= amount;
+          if (explicitCounterpart && explicitCounterpart.hasBank) explicitCounterpart.bankBal += amount;
+        } else if (modeVal.includes("(CashToCash:")) {
+          const tid = modeVal.split(":")[1].replace(")", "");
+          explicitCounterpart = appState.profiles.find(p => p.id === tid) || null;
+          if (prof.hasCash) prof.cashBal -= amount;
+          if (explicitCounterpart && explicitCounterpart.hasCash) explicitCounterpart.cashBal += amount;
+        } else if (modeVal.includes("(ActiveBank)")) {
           prof.bankBal += delta;
         } else if (modeVal.includes("(ActiveCash)")) {
           prof.cashBal += delta;
         }
 
-        // Cross-account automatic mirror loan entry when person name matches another account (e.g. BOI / SBI / Cash)
-        const counterpartAcc = findMatchedAccountProfile(source, prof.id);
+        const counterpartAcc = explicitCounterpart || findMatchedAccountProfile(source, prof.id);
         if (counterpartAcc) {
           const mirrorMode = isGave
-            ? "Took Loan (CounterpartMirror)"
-            : (isRepaid ? "Loan Returned (CounterpartMirror)" : (modeVal.startsWith("Took Loan") ? "Gave Loan (CounterpartMirror)" : "Repaid Loan (CounterpartMirror)"));
+            ? `Took Loan (${prof.label} ➔ ${counterpartAcc.label})`
+            : (isRepaid
+                ? `Loan Returned (${prof.label} ➔ ${counterpartAcc.label})`
+                : (modeVal.startsWith("Took Loan")
+                    ? `Gave Loan (${counterpartAcc.label} ➔ ${prof.label})`
+                    : `Repaid Loan (${counterpartAcc.label} ➔ ${prof.label})`));
           appState.transactions.unshift({
             id: "tx_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
             profileId: counterpartAcc.id,
@@ -2681,17 +2724,34 @@
     });
   }
 
+  function isLoanOutEntry(t) {
+    return t.mode.includes("Gave Loan") || t.mode.includes("Repaid Loan");
+  }
+
   function renderLoanLedger() {
     const prof = getActiveProfile();
     if (!prof) return;
     const ledger = {};
+    const profKey = (prof.label || "").trim().toLowerCase();
+
     appState.transactions.forEach(t => {
-      if (t.profileId !== prof.id || t.type !== "Loan") return;
-      const k = t.source.toLowerCase();
-      if (!ledger[k]) ledger[k] = { name: t.source, net: 0, dueDate: "" };
-      if (t.mode.includes("Gave Loan") || t.mode.includes("Repaid Loan")) ledger[k].net += t.amount;
-      else ledger[k].net -= t.amount;
-      if (t.dueDate) ledger[k].dueDate = t.dueDate;
+      if (t.type !== "Loan") return;
+      const srcKey = (t.source || "").trim().toLowerCase();
+
+      if (t.profileId === prof.id) {
+        if (!ledger[srcKey]) ledger[srcKey] = { name: t.source, net: 0, dueDate: "" };
+        if (isLoanOutEntry(t)) ledger[srcKey].net += t.amount;
+        else ledger[srcKey].net -= t.amount;
+        if (t.dueDate) ledger[srcKey].dueDate = t.dueDate;
+      } else if (srcKey === profKey) {
+        const otherProf = appState.profiles.find(p => p.id === t.profileId);
+        const otherName = otherProf ? otherProf.label : t.profileId;
+        const k = otherName.toLowerCase();
+        if (!ledger[k]) ledger[k] = { name: otherName, net: 0, dueDate: "" };
+        if (isLoanOutEntry(t)) ledger[k].net -= t.amount;
+        else ledger[k].net += t.amount;
+        if (t.dueDate) ledger[k].dueDate = t.dueDate;
+      }
     });
 
     let rec = 0, pay = 0;
@@ -2717,7 +2777,7 @@
           <div>
             <strong>👤 ${p.name}</strong>
             <div class="${isRec ? 'inc-text' : 'exp-text'}" style="font-size:11px; font-weight:700;">
-              ${isRec ? '📥 തരാനുണ്ട് (To Receive)' : '📤 കൊടുക്കാനുണ്ട് (To Pay)'}: ${formatINR(abs)} ${p.dueDate ? `• Date: ${p.dueDate}` : ''}
+              ${isRec ? '📥 To Receive' : '📤 To Pay'}: ${formatINR(abs)} ${p.dueDate ? `• Date: ${p.dueDate}` : ''}
             </div>
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -2915,18 +2975,36 @@
       return;
     }
 
+    const weekdays = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
     list.innerHTML = filtered.map(t => {
       const cls = t.type === "Income" ? "inc-text" : (t.type === "Expense" ? "exp-text" : (t.type === "Transfer" ? "trn-text" : "lon-text"));
+      let signPrefix = "";
+      let arrowIcon = "";
+      if (t.type === "Income" || t.mode.includes("Loan Returned")) {
+        signPrefix = "";
+        arrowIcon = "↙ ";
+      } else if (t.type === "Expense" || t.mode.includes("Gave Loan") || t.mode.includes("Repaid Loan")) {
+        signPrefix = "-";
+        arrowIcon = "↗ ";
+      }
+      let niceDate = t.date || "";
+      if (/^\d{4}-\d{2}-\d{2}$/.test(niceDate)) {
+        const parts = niceDate.split("-");
+        const dtObj = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+        const wd = weekdays[dtObj.getDay()] || "";
+        niceDate = `${parts[2]}-${parts[1]}-${parts[0]}${wd ? " (" + wd + ")" : ""}`;
+      }
+      const isLoanBadge = t.type === "Loan" ? `<span class="badge" style="background:#f3e8ff; color:#6d28d9;">🤝 LOAN</span>` : "";
       return `
         <div class="tx-item">
           <div>
-            <strong>${t.source}</strong> <span class="badge">${t.mode}</span>
-            <div style="font-size:11px; color:#64748b;">📅 ${t.date} ${t.dueDate ? `• Date: ${t.dueDate}` : ''} ${t.notes ? '• ' + t.notes : ''}</div>
+            <strong>${t.source}</strong> <span class="badge">${t.mode}</span> ${isLoanBadge}
+            <div style="font-size:11px; color:#64748b;">📅 ${niceDate}${t.notes ? ' • 📝 ' + t.notes : ''}</div>
           </div>
           <div style="display:flex; align-items:center; gap:6px;">
-            <strong class="${cls}" style="margin-right:4px;">${formatINR(t.amount)}</strong>
-            <button type="button" class="edit-btn" onclick="openEditModal('${t.id}')">✏️</button>
-            <button type="button" class="del-btn" onclick="deleteTransaction('${t.id}')">🗑️</button>
+            <strong class="${cls}" style="margin-right:4px;">${arrowIcon}${signPrefix}${formatINR(t.amount)}</strong>
+            <button type="button" class="edit-btn" onclick="openEditModal('${t.id}')">✏️ Edit</button>
+            <button type="button" class="del-btn" onclick="deleteTransaction('${t.id}')">🗑️ Delete</button>
           </div>
         </div>
       `;
@@ -2939,6 +3017,37 @@
     document.getElementById("filterTo").value = "";
     document.getElementById("filterType").value = "ALL";
     applyFilter();
+  }
+
+  function filterThisMonth() {
+    const ym = getTodayISO().slice(0, 7);
+    document.getElementById("filterFrom").value = ym + "-01";
+    document.getElementById("filterTo").value = getTodayISO(0);
+    applyFilter();
+  }
+
+  async function refreshFromCloud() {
+    if (!appState.username || !appState.password) {
+      applyFilter();
+      showCenterPopup("Refreshed", "info");
+      return;
+    }
+    showLoader("Refreshing...", 0);
+    const cloudUser = await loginFromCloudBackend(appState.username, appState.password);
+    hideLoader();
+    if (cloudUser && !cloudUser.error) {
+      const pData = cloudUser.profileData || {};
+      appState.plan = cloudUser.plan || appState.plan;
+      appState.profiles = Array.isArray(pData.profiles) ? pData.profiles : appState.profiles;
+      appState.transactions = Array.isArray(cloudUser.transactions) ? cloudUser.transactions : appState.transactions;
+      saveState(true);
+      setCloudSyncBadge("synced");
+      refreshUI();
+      showCenterPopup("Synced with Cloud!", "success");
+    } else {
+      applyFilter();
+      showCenterPopup("Showing Latest Saved Data", "info");
+    }
   }
 
   function openEditModal(id) {
