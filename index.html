@@ -1521,8 +1521,10 @@
     function activateAppLockImmediately() {
     if (!appState.registered || !appState.appLockEnabled) return;
     sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
+    document.getElementById("authScreen").classList.add("hidden");
     document.getElementById("appDashboard").classList.add("hidden");
     document.getElementById("appLockScreen").classList.remove("hidden");
+    try { history.pushState({ locked: true }, "", location.href); } catch (e) {}
     triggerImmediateDeviceLockAuth();
   }
 
@@ -1567,7 +1569,11 @@
   window.addEventListener("popstate", function() {
     if (appState.registered && appState.appLockEnabled) {
       sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
-      activateAppLockImmediately();
+      document.getElementById("authScreen").classList.add("hidden");
+      document.getElementById("appDashboard").classList.add("hidden");
+      document.getElementById("appLockScreen").classList.remove("hidden");
+      try { history.pushState({ locked: true }, "", location.href); } catch (e) {}
+      triggerImmediateDeviceLockAuth();
     }
   });
 
@@ -2628,28 +2634,29 @@
         const counterpartAcc = explicitCounterpart || findMatchedAccountProfile(source, prof.id);
 
         if (counterpartAcc) {
-          // Account-to-account loan: adjust active account and counterpart account cleanly
-          if (isGaveLoan) {
+          // Suppose Primary gave 5000 to Secondary:
+          // Primary balance -= 5000; Secondary balance += 5000.
+          // Primary tx: Gave Loan (net +5000 -> Primary To Receive 5000).
+          // Secondary mirror tx: Took Loan (net -5000 -> Secondary To Pay 5000).
+          // When Secondary settles 5000 back to Primary (e.g. Repaid Loan from Secondary):
+          // Secondary balance -= 5000; Primary balance += 5000.
+          // Secondary tx: Repaid Loan (net +5000 on Secondary -> -5000 + 5000 = 0 tally!).
+          // Primary mirror tx: Loan Returned (net -5000 on Primary -> +5000 - 5000 = 0 tally!).
+          if (isGaveLoan || isRepaidLoan) {
             applyBalanceDelta(prof, -amount, useBank);
             applyBalanceDelta(counterpartAcc, amount, true);
-          } else if (isLoanReturned) {
+          } else if (isTookLoan || isLoanReturned) {
             applyBalanceDelta(prof, amount, useBank);
             applyBalanceDelta(counterpartAcc, -amount, true);
-          } else if (isTookLoan) {
-            applyBalanceDelta(prof, amount, useBank);
-            applyBalanceDelta(counterpartAcc, -amount, true);
-          } else if (isRepaidLoan) {
-            applyBalanceDelta(prof, -amount, useBank);
-            applyBalanceDelta(counterpartAcc, amount, true);
           }
 
           const mirrorMode = isGaveLoan
             ? `Took Loan (${prof.label} ➔ ${counterpartAcc.label})`
-            : (isLoanReturned
-                ? `Repaid Loan (${counterpartAcc.label} ➔ ${prof.label})`
-                : (isTookLoan
-                    ? `Gave Loan (${counterpartAcc.label} ➔ ${prof.label})`
-                    : `Loan Returned (${prof.label} ➔ ${counterpartAcc.label})`));
+            : (isTookLoan
+                ? `Gave Loan (${counterpartAcc.label} ➔ ${prof.label})`
+                : (isRepaidLoan
+                    ? `Loan Returned (${counterpartAcc.label} ➔ ${prof.label})`
+                    : `Repaid Loan (${prof.label} ➔ ${counterpartAcc.label})`));
 
           appState.transactions.unshift({
             id: "tx_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
@@ -2663,7 +2670,6 @@
             notes: notes ? `${notes} (${prof.label})` : `Linked with ${prof.label}`
           });
         } else {
-          // Person / external loan on active account
           applyBalanceDelta(prof, delta, useBank);
         }
       }
