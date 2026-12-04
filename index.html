@@ -2725,11 +2725,11 @@
     const ledger = {};
     appState.transactions.forEach(t => {
       if (t.type !== "Loan") return;
-      const k = t.source.toLowerCase();
-      if (!ledger[k]) ledger[k] = { key: k, name: t.source, net: 0, dueDate: "" };
-      if (t.mode.includes("Gave Loan") || t.mode.includes("Repaid Loan")) ledger[k].net += t.amount;
-      else ledger[k].net -= t.amount;
-      if (t.dueDate) ledger[k].dueDate = t.dueDate;
+      const key = `${t.profileId}__${(t.source || "").trim().toLowerCase()}`;
+      if (!ledger[key]) ledger[key] = { key, name: t.source, profileId: t.profileId, net: 0, dueDate: "" };
+      if (isLoanOutEntry(t)) ledger[key].net += t.amount;
+      else ledger[key].net -= t.amount;
+      if (t.dueDate) ledger[key].dueDate = t.dueDate;
     });
     return Object.values(ledger).filter(p => Math.abs(p.net) > 0.01);
   }
@@ -2816,26 +2816,21 @@
     const prof = getActiveProfile();
     if (!prof) return;
     const ledger = {};
-    const profKey = (prof.label || "").trim().toLowerCase();
 
+    // Read ONLY transactions belonging to the active profile (prof.id)
+    // Because account-to-account loans already create a dedicated mirror transaction on the other profile!
     appState.transactions.forEach(t => {
-      if (t.type !== "Loan") return;
+      if (t.type !== "Loan" || t.profileId !== prof.id) return;
       const srcKey = (t.source || "").trim().toLowerCase();
+      if (!srcKey) return;
+      if (!ledger[srcKey]) ledger[srcKey] = { name: t.source, net: 0, dueDate: "" };
 
-      if (t.profileId === prof.id) {
-        if (!ledger[srcKey]) ledger[srcKey] = { name: t.source, net: 0, dueDate: "" };
-        if (isLoanOutEntry(t)) ledger[srcKey].net += t.amount;
-        else ledger[srcKey].net -= t.amount;
-        if (t.dueDate) ledger[srcKey].dueDate = t.dueDate;
-      } else if (srcKey === profKey) {
-        const otherProf = appState.profiles.find(p => p.id === t.profileId);
-        const otherName = otherProf ? otherProf.label : t.profileId;
-        const k = otherName.toLowerCase();
-        if (!ledger[k]) ledger[k] = { name: otherName, net: 0, dueDate: "" };
-        if (isLoanOutEntry(t)) ledger[k].net -= t.amount;
-        else ledger[k].net += t.amount;
-        if (t.dueDate) ledger[k].dueDate = t.dueDate;
-      }
+      // Gave Loan / Repaid Loan = money going OUT from this profile (+net -> To Receive or reduces debt)
+      // Took Loan / Loan Returned = money coming IN to this profile (-net -> To Pay or settles credit)
+      if (isLoanOutEntry(t)) ledger[srcKey].net += t.amount;
+      else ledger[srcKey].net -= t.amount;
+
+      if (t.dueDate) ledger[srcKey].dueDate = t.dueDate;
     });
 
     let rec = 0, pay = 0;
@@ -2855,7 +2850,7 @@
     list.innerHTML = active.map(p => {
       const isRec = p.net > 0;
       const abs = Math.abs(p.net);
-      const safeName = p.name.replace(/'/g, "\'");
+      const safeName = p.name.replace(/'/g, "\\'");
       return `
         <div class="person-item">
           <div style="cursor:pointer; flex:1;" onclick="openPersonLoanHistory('${safeName}')" title="View all loan & settlement history for ${safeName}">
