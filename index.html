@@ -1518,7 +1518,7 @@
     renderDueLoanAlertsStack();
   }
 
-  function activateAppLockImmediately() {
+    function activateAppLockImmediately() {
     if (!appState.registered || !appState.appLockEnabled) return;
     sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
     document.getElementById("appDashboard").classList.add("hidden");
@@ -1526,14 +1526,48 @@
     triggerImmediateDeviceLockAuth();
   }
 
+  function checkAutoLockOnReturn() {
+    if (appState.registered && appState.appLockEnabled) {
+      const unlocked = sessionStorage.getItem(SESSION_UNLOCKED_KEY) === "true";
+      if (!unlocked) {
+        activateAppLockImmediately();
+      }
+    }
+  }
+
   document.addEventListener("visibilitychange", function() {
     if (document.hidden && appState.registered && appState.appLockEnabled) {
       sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
       document.getElementById("appDashboard").classList.add("hidden");
       document.getElementById("appLockScreen").classList.remove("hidden");
-    } else if (!document.hidden && appState.registered && appState.appLockEnabled && !sessionStorage.getItem(SESSION_UNLOCKED_KEY)) {
-      document.getElementById("appLockScreen").classList.remove("hidden");
-      triggerImmediateDeviceLockAuth();
+    } else if (!document.hidden && appState.registered && appState.appLockEnabled) {
+      checkAutoLockOnReturn();
+    }
+  });
+
+  window.addEventListener("pageshow", function(event) {
+    if (appState.registered && appState.appLockEnabled) {
+      if (event.persisted) sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
+      checkAutoLockOnReturn();
+    }
+  });
+
+  window.addEventListener("focus", function() {
+    if (appState.registered && appState.appLockEnabled) {
+      checkAutoLockOnReturn();
+    }
+  });
+
+  window.addEventListener("pagehide", function() {
+    if (appState.registered && appState.appLockEnabled) {
+      sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
+    }
+  });
+
+  window.addEventListener("popstate", function() {
+    if (appState.registered && appState.appLockEnabled) {
+      sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
+      activateAppLockImmediately();
     }
   });
 
@@ -2500,6 +2534,29 @@
     }) || null;
   }
 
+    function applyBalanceDelta(prof, delta, preferBank = true) {
+    if (!prof) return;
+    if (preferBank && prof.hasBank) {
+      prof.bankBal = (Number(prof.bankBal) || 0) + delta;
+    } else if (prof.hasCash) {
+      prof.cashBal = (Number(prof.cashBal) || 0) + delta;
+    } else if (prof.hasBank) {
+      prof.bankBal = (Number(prof.bankBal) || 0) + delta;
+    }
+  }
+
+  function findMatchedAccountProfile(nameOrLabel, excludeId = null) {
+    const q = (nameOrLabel || "").trim().toLowerCase();
+    if (!q) return null;
+    return appState.profiles.find(p => {
+      if (excludeId && p.id === excludeId) return false;
+      const candidates = [p.label, p.bankName, p.cashName]
+        .filter(Boolean)
+        .map(s => String(s).trim().toLowerCase());
+      return candidates.some(c => c === q || c.includes(q) || q.includes(c));
+    }) || null;
+  }
+
   function commitTransactionRows(rows, prof) {
     rows.forEach(row => {
       const date = row.querySelector(".f-date").value;
@@ -2522,72 +2579,78 @@
       let recordedProfileId = prof.id;
 
       if (currentType === "Income") {
-        if (modeVal === "Bank") prof.bankBal += amount;
-        else prof.cashBal += amount;
+        if (modeVal === "Bank") applyBalanceDelta(prof, amount, true);
+        else applyBalanceDelta(prof, amount, false);
       } else if (currentType === "Expense") {
-        if (modeVal === "Bank") prof.bankBal -= amount;
-        else prof.cashBal -= amount;
+        if (modeVal === "Bank") applyBalanceDelta(prof, -amount, true);
+        else applyBalanceDelta(prof, -amount, false);
       } else if (currentType === "Transfer") {
         if (modeVal === "Bank to Cash") {
-          prof.bankBal -= amount; prof.cashBal += amount;
+          prof.bankBal = (Number(prof.bankBal) || 0) - amount;
+          prof.cashBal = (Number(prof.cashBal) || 0) + amount;
         } else if (modeVal === "Cash to Bank") {
-          prof.cashBal -= amount; prof.bankBal += amount;
+          prof.cashBal = (Number(prof.cashBal) || 0) - amount;
+          prof.bankBal = (Number(prof.bankBal) || 0) + amount;
         } else if (modeVal.startsWith("AccToAcc:Bank:")) {
           const targetId = modeVal.split(":")[2];
-          prof.bankBal -= amount;
+          prof.bankBal = (Number(prof.bankBal) || 0) - amount;
           const targetAcc = appState.profiles.find(p => p.id === targetId);
-          if (targetAcc) targetAcc.bankBal += amount;
+          if (targetAcc) applyBalanceDelta(targetAcc, amount, true);
         } else if (modeVal.startsWith("AccToAcc:Cash:")) {
           const targetId = modeVal.split(":")[2];
-          prof.cashBal -= amount;
+          prof.cashBal = (Number(prof.cashBal) || 0) - amount;
           const targetAcc = appState.profiles.find(p => p.id === targetId);
-          if (targetAcc) targetAcc.bankBal += amount;
+          if (targetAcc) applyBalanceDelta(targetAcc, amount, true);
         } else if (modeVal.startsWith("AccToAcc:BankCash:")) {
           const targetId = modeVal.split(":")[2];
-          prof.bankBal -= amount;
+          prof.bankBal = (Number(prof.bankBal) || 0) - amount;
           const targetAcc = appState.profiles.find(p => p.id === targetId);
-          if (targetAcc) targetAcc.cashBal += amount;
+          if (targetAcc) applyBalanceDelta(targetAcc, amount, false);
         }
       } else if (currentType === "Loan") {
-        const isGave = modeVal.startsWith("Gave Loan");
-        const isRepaid = modeVal.startsWith("Repaid Loan");
-        const isOut = isGave || isRepaid;
+        const isGaveLoan = modeVal.startsWith("Gave Loan");
+        const isTookLoan = modeVal.startsWith("Took Loan");
+        const isLoanReturned = modeVal.startsWith("Loan Returned");
+        const isRepaidLoan = modeVal.startsWith("Repaid Loan");
+
+        // Outflow from active account: Gave Loan or Repaid Loan
+        // Inflow into active account: Took Loan or Loan Returned
+        const isOut = isGaveLoan || isRepaidLoan;
         const delta = isOut ? -amount : amount;
+        const useBank = modeVal.includes("Bank") || (!modeVal.includes("Cash") && prof.hasBank);
 
         let explicitCounterpart = null;
         if (modeVal.includes("(AccToAcc:") || modeVal.includes("(BankToBank:") || modeVal.includes("(CashToCash:")) {
           const tid = modeVal.split(":")[1].replace(")", "");
           explicitCounterpart = appState.profiles.find(p => p.id === tid) || null;
-          if (isGave) {
-            if (prof.hasBank) prof.bankBal -= amount;
-            else if (prof.hasCash) prof.cashBal -= amount;
-            if (explicitCounterpart) {
-              if (explicitCounterpart.hasBank) explicitCounterpart.bankBal += amount;
-              else if (explicitCounterpart.hasCash) explicitCounterpart.cashBal += amount;
-            }
-          } else {
-            if (prof.hasBank) prof.bankBal += amount;
-            else if (prof.hasCash) prof.cashBal += amount;
-            if (explicitCounterpart) {
-              if (explicitCounterpart.hasBank) explicitCounterpart.bankBal -= amount;
-              else if (explicitCounterpart.hasCash) explicitCounterpart.cashBal -= amount;
-            }
-          }
-        } else if (modeVal.includes("(ActiveBank)")) {
-          prof.bankBal += delta;
-        } else if (modeVal.includes("(ActiveCash)")) {
-          prof.cashBal += delta;
         }
 
         const counterpartAcc = explicitCounterpart || findMatchedAccountProfile(source, prof.id);
+
         if (counterpartAcc) {
-          const mirrorMode = isGave
+          // Account-to-account loan: adjust active account and counterpart account cleanly
+          if (isGaveLoan) {
+            applyBalanceDelta(prof, -amount, useBank);
+            applyBalanceDelta(counterpartAcc, amount, true);
+          } else if (isLoanReturned) {
+            applyBalanceDelta(prof, amount, useBank);
+            applyBalanceDelta(counterpartAcc, -amount, true);
+          } else if (isTookLoan) {
+            applyBalanceDelta(prof, amount, useBank);
+            applyBalanceDelta(counterpartAcc, -amount, true);
+          } else if (isRepaidLoan) {
+            applyBalanceDelta(prof, -amount, useBank);
+            applyBalanceDelta(counterpartAcc, amount, true);
+          }
+
+          const mirrorMode = isGaveLoan
             ? `Took Loan (${prof.label} ➔ ${counterpartAcc.label})`
-            : (isRepaid
-                ? `Loan Returned (${prof.label} ➔ ${counterpartAcc.label})`
-                : (modeVal.startsWith("Took Loan")
+            : (isLoanReturned
+                ? `Repaid Loan (${counterpartAcc.label} ➔ ${prof.label})`
+                : (isTookLoan
                     ? `Gave Loan (${counterpartAcc.label} ➔ ${prof.label})`
-                    : `Repaid Loan (${counterpartAcc.label} ➔ ${prof.label})`));
+                    : `Loan Returned (${prof.label} ➔ ${counterpartAcc.label})`));
+
           appState.transactions.unshift({
             id: "tx_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
             profileId: counterpartAcc.id,
@@ -2599,6 +2662,9 @@
             amount,
             notes: notes ? `${notes} (${prof.label})` : `Linked with ${prof.label}`
           });
+        } else {
+          // Person / external loan on active account
+          applyBalanceDelta(prof, delta, useBank);
         }
       }
 
@@ -2634,22 +2700,25 @@
       return source && amount > 0 && hasDuplicateRecentTx(prof.id, date, amount, source);
     });
 
+    const runSaveWithPopup = () => {
+      isSavingTx = true;
+      showLoader("Saving...", 200, () => {
+        commitTransactionRows(rows, prof);
+      });
+    };
+
     if (dupFound) {
       openCenteredDialog({
         icon: "⚠️",
         title: "Possible Duplicate Entry",
         message: "A matching entry with the same date, amount, and name/category was just saved. Save again anyway?",
         okText: "Save Anyway",
-        onConfirm: () => {
-          isSavingTx = true;
-          commitTransactionRows(rows, prof);
-        }
+        onConfirm: runSaveWithPopup
       });
       return;
     }
 
-    isSavingTx = true;
-    commitTransactionRows(rows, prof);
+    runSaveWithPopup();
   });
 
   function getAllPendingLoansAcrossProfiles() {
@@ -2734,6 +2803,15 @@
     return t.mode.includes("Gave Loan") || t.mode.includes("Repaid Loan");
   }
 
+    function openPersonLoanHistory(personName) {
+    switchMainView("history");
+    const searchEl = document.getElementById("searchInput");
+    const typeEl = document.getElementById("filterType");
+    if (typeEl) typeEl.value = "Loan";
+    if (searchEl) searchEl.value = personName || "";
+    applyFilter();
+  }
+
   function renderLoanLedger() {
     const prof = getActiveProfile();
     if (!prof) return;
@@ -2777,11 +2855,11 @@
     list.innerHTML = active.map(p => {
       const isRec = p.net > 0;
       const abs = Math.abs(p.net);
-      const safeName = p.name.replace(/'/g, "\\'");
+      const safeName = p.name.replace(/'/g, "\'");
       return `
         <div class="person-item">
-          <div>
-            <strong>👤 ${p.name}</strong>
+          <div style="cursor:pointer; flex:1;" onclick="openPersonLoanHistory('${safeName}')" title="View all loan & settlement history for ${safeName}">
+            <strong>👤 ${p.name}</strong> <span class="badge" style="background:#eef2ff; color:#3730a3;">History ➔</span>
             <div class="${isRec ? 'inc-text' : 'exp-text'}" style="font-size:11px; font-weight:700;">
               ${isRec ? '📥 To Receive' : '📤 To Pay'}: ${formatINR(abs)} ${p.dueDate ? `• Date: ${p.dueDate}` : ''}
             </div>
@@ -2896,7 +2974,7 @@
     });
   }
 
-  function applyFilter() {
+    function applyFilter() {
     const prof = getActiveProfile();
     if (!prof) return;
     const q = document.getElementById("searchInput").value.trim().toLowerCase();
@@ -2938,11 +3016,16 @@
     }
 
     const filtered = appState.transactions.filter(t => {
-      if (t.profileId !== prof.id) return false;
+      const isPersonLoanMatch = q && t.type === "Loan" && (
+        (t.source || "").toLowerCase().includes(q) ||
+        (t.mode || "").toLowerCase().includes(q) ||
+        (t.notes || "").toLowerCase().includes(q)
+      );
+      if (t.profileId !== prof.id && !isPersonLoanMatch) return false;
       if (from && t.date < from) return false;
       if (to && t.date > to) return false;
       if (fType !== "ALL" && t.type !== fType) return false;
-      if (q && !(t.source.toLowerCase().includes(q) || (t.notes || "").toLowerCase().includes(q) || String(t.amount).includes(q))) return false;
+      if (q && !(t.source.toLowerCase().includes(q) || (t.mode || "").toLowerCase().includes(q) || (t.notes || "").toLowerCase().includes(q) || String(t.amount).includes(q))) return false;
       return true;
     });
 
@@ -3343,13 +3426,14 @@
   setType("Income", true);
   switchMainView("entry");
 
-  if (appState.registered) {
+    if (appState.registered) {
     if (appState.appLockEnabled) {
+      sessionStorage.removeItem(SESSION_UNLOCKED_KEY);
       document.getElementById("authScreen").classList.add("hidden");
       document.getElementById("appLockScreen").classList.remove("hidden");
       triggerImmediateDeviceLockAuth();
     } else {
-      showLoader("Loading P tracker...", 350, () => {
+      showLoader("Loading P tracker...", 200, () => {
         enterDashboard();
       });
     }
