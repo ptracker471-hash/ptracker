@@ -2302,22 +2302,24 @@
 
     if (type === "Loan") {
       let opts = "";
-      const otherBanks = appState.profiles.filter(p => p.id !== prof.id && p.hasBank);
-      const otherCash = appState.profiles.filter(p => p.id !== prof.id && p.hasCash);
+      const curLabel = prof.label || prof.bankName || prof.cashName || "Account";
+      const otherProfiles = appState.profiles.filter(p => p.id !== prof.id);
       if (prof.hasBank) {
-        opts += `<option value="Gave Loan (ActiveBank)">Gave Loan (${prof.bankName} ➔ 👤)</option>`;
-        opts += `<option value="Took Loan (ActiveBank)">Took Loan (👤 ➔ ${prof.bankName})</option>`;
-        otherBanks.forEach(ob => {
-          opts += `<option value="Gave Loan (BankToBank:${ob.id})">Gave Loan (${prof.bankName} ➔ 🏦 ${ob.bankName || ob.label})</option>`;
-        });
+        const bName = prof.bankName || curLabel;
+        opts += `<option value="Gave Loan (ActiveBank)">Gave Loan (${bName} ➔ 👤)</option>`;
+        opts += `<option value="Took Loan (ActiveBank)">Took Loan (👤 ➔ ${bName})</option>`;
       }
       if (prof.hasCash) {
-        opts += `<option value="Gave Loan (ActiveCash)">Gave Loan (${prof.cashName} ➔ 👤)</option>`;
-        opts += `<option value="Took Loan (ActiveCash)">Took Loan (👤 ➔ ${prof.cashName})</option>`;
-        otherCash.forEach(oc => {
-          opts += `<option value="Gave Loan (CashToCash:${oc.id})">Gave Loan (${prof.cashName} ➔ 💵 ${oc.cashName || oc.label})</option>`;
-        });
+        const cName = prof.cashName || curLabel;
+        opts += `<option value="Gave Loan (ActiveCash)">Gave Loan (${cName} ➔ 👤)</option>`;
+        opts += `<option value="Took Loan (ActiveCash)">Took Loan (👤 ➔ ${cName})</option>`;
       }
+      otherProfiles.forEach(op => {
+        const opName = op.bankName || op.cashName || op.label;
+        const opIcon = op.hasBank ? "🏦" : "💵";
+        opts += `<option value="Gave Loan (AccToAcc:${op.id})">Gave Loan (${curLabel} ➔ ${opIcon} ${opName})</option>`;
+        opts += `<option value="Took Loan (AccToAcc:${op.id})">Took Loan (${opIcon} ${opName} ➔ ${curLabel})</option>`;
+      });
       return {
         modeLabel: "🤝 LOAN ACTION",
         sourceLabel: "👤 PERSON / ACCOUNT NAME",
@@ -2393,21 +2395,18 @@
     const modeSelEl = div.querySelector(".f-mode");
     const srcInpEl = div.querySelector(".f-source");
     if (isLoan && modeSelEl && srcInpEl) {
-      modeSelEl.addEventListener("change", function() {
+      const syncCounterpartInput = () => {
         const mv = modeSelEl.value;
-        if (mv.includes("ToBank:") || mv.includes("ToCash:")) {
+        if (mv.includes("AccToAcc:") || mv.includes("ToBank:") || mv.includes("ToCash:")) {
           const tid = mv.split(":")[1].replace(")", "");
           const tProf = appState.profiles.find(p => p.id === tid);
           if (tProf) {
             srcInpEl.value = tProf.bankName || tProf.cashName || tProf.label;
           }
         }
-      });
-      if (modeSelEl.value.includes("ToBank:") || modeSelEl.value.includes("ToCash:")) {
-        const tid = modeSelEl.value.split(":")[1].replace(")", "");
-        const tProf = appState.profiles.find(p => p.id === tid);
-        if (tProf) srcInpEl.value = tProf.bankName || tProf.cashName || tProf.label;
-      }
+      };
+      modeSelEl.addEventListener("change", syncCounterpartInput);
+      syncCounterpartInput();
     }
     container.appendChild(div);
     updateAddRowButtonText();
@@ -2557,16 +2556,24 @@
         const delta = isOut ? -amount : amount;
 
         let explicitCounterpart = null;
-        if (modeVal.includes("(BankToBank:")) {
+        if (modeVal.includes("(AccToAcc:") || modeVal.includes("(BankToBank:") || modeVal.includes("(CashToCash:")) {
           const tid = modeVal.split(":")[1].replace(")", "");
           explicitCounterpart = appState.profiles.find(p => p.id === tid) || null;
-          if (prof.hasBank) prof.bankBal -= amount;
-          if (explicitCounterpart && explicitCounterpart.hasBank) explicitCounterpart.bankBal += amount;
-        } else if (modeVal.includes("(CashToCash:")) {
-          const tid = modeVal.split(":")[1].replace(")", "");
-          explicitCounterpart = appState.profiles.find(p => p.id === tid) || null;
-          if (prof.hasCash) prof.cashBal -= amount;
-          if (explicitCounterpart && explicitCounterpart.hasCash) explicitCounterpart.cashBal += amount;
+          if (isGave) {
+            if (prof.hasBank) prof.bankBal -= amount;
+            else if (prof.hasCash) prof.cashBal -= amount;
+            if (explicitCounterpart) {
+              if (explicitCounterpart.hasBank) explicitCounterpart.bankBal += amount;
+              else if (explicitCounterpart.hasCash) explicitCounterpart.cashBal += amount;
+            }
+          } else {
+            if (prof.hasBank) prof.bankBal += amount;
+            else if (prof.hasCash) prof.cashBal += amount;
+            if (explicitCounterpart) {
+              if (explicitCounterpart.hasBank) explicitCounterpart.bankBal -= amount;
+              else if (explicitCounterpart.hasCash) explicitCounterpart.cashBal -= amount;
+            }
+          }
         } else if (modeVal.includes("(ActiveBank)")) {
           prof.bankBal += delta;
         } else if (modeVal.includes("(ActiveCash)")) {
